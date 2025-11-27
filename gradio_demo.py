@@ -12,8 +12,9 @@ from modeling_bailingmm import BailingMMNativeForConditionalGeneration
 from audio_detokenizer.cli.frontend import TTSFrontEnd
 from modeling_bailing_talker import AudioDetokenizer
 
+os.environ['CUDA_VISIBLE_DEVICES'] = "0,1"
 
-model_path = "inclusionAI/Ming-Lite-Omni"
+model_path = "/mnt2/data3/nlp/ws/model/Ming-Lite-Omni-1.5/"
 
 # build model
 model = BailingMMNativeForConditionalGeneration.from_pretrained(
@@ -222,7 +223,34 @@ def generate(model, processor, messages, state, use_audio_response=False):
 def format_history(history: list):
     messages = []
     prev_role = "NONE"
+
     for message_pair in history:
+        # Handle dict format (from gradio)
+        if isinstance(message_pair, dict):
+            role = "HUMAN" if message_pair["role"] == "user" else "ASSISTANT"
+            content = message_pair["content"]
+
+            if isinstance(content, list):
+                # Already in correct format
+                if role == prev_role and messages:
+                    messages[-1]["content"].extend(content)
+                else:
+                    messages.append({
+                        "role": role,
+                        "content": content
+                    })
+            elif isinstance(content, str):
+                if role == prev_role and messages:
+                    messages[-1]["content"].append({"type": "text", "text": content})
+                else:
+                    messages.append({
+                        "role": role,
+                        "content": [{"type": "text", "text": content}]
+                    })
+            prev_role = role
+            continue
+
+        # Handle tuple format (original)
         user_message, response = message_pair
         role = "HUMAN" if user_message is not None else "ASSISTANT"
         message = user_message if user_message is not None else response
@@ -269,32 +297,87 @@ def format_history(history: list):
     return messages
 
 
+def convert_history_to_gradio_format(history):
+    """Convert tuple history to gradio message format"""
+    import gradio.data_classes as gr_data
+    gradio_messages = []
+
+    for item in history:
+        # If already in dict format, keep it
+        if isinstance(item, dict):
+            gradio_messages.append(item)
+            continue
+
+        # Handle tuple format
+        user_msg, assistant_msg = item
+
+        if user_msg is not None:
+            # Handle user message
+            if isinstance(user_msg, str):
+                gradio_messages.append({"role": "user", "content": user_msg})
+            elif isinstance(user_msg, tuple) or isinstance(user_msg, list):
+                # Media file - check type
+                file_path = user_msg[0]
+                try:
+                    mime_type = client_utils.get_mimetype(file_path)
+                    if mime_type.startswith("image"):
+                        gradio_messages.append({"role": "user", "content": {"path": file_path}})
+                    elif mime_type.startswith("video"):
+                        gradio_messages.append({"role": "user", "content": {"path": file_path}})
+                    elif mime_type.startswith("audio"):
+                        gradio_messages.append({"role": "user", "content": {"path": file_path}})
+                    else:
+                        gradio_messages.append({"role": "user", "content": f"[File: {file_path}]"})
+                except:
+                    gradio_messages.append({"role": "user", "content": {"path": file_path}})
+
+        if assistant_msg is not None:
+            # Handle assistant message
+            if isinstance(assistant_msg, str):
+                gradio_messages.append({"role": "assistant", "content": assistant_msg})
+            elif isinstance(assistant_msg, tuple) or isinstance(assistant_msg, list):
+                # Media file - check type
+                file_path = assistant_msg[0]
+                try:
+                    mime_type = client_utils.get_mimetype(file_path)
+                    if mime_type.startswith("image"):
+                        gradio_messages.append({"role": "assistant", "content": {"path": file_path}})
+                    elif mime_type.startswith("video"):
+                        gradio_messages.append({"role": "assistant", "content": {"path": file_path}})
+                    elif mime_type.startswith("audio"):
+                        gradio_messages.append({"role": "assistant", "content": {"path": file_path}})
+                    else:
+                        gradio_messages.append({"role": "assistant", "content": f"[File: {file_path}]"})
+                except:
+                    gradio_messages.append({"role": "assistant", "content": {"path": file_path}})
+
+    return gradio_messages
+
+
 def chat_predict(text, audio, image, video, history, use_audio_response, state):
     # Process image input
     if image:
-        # history.append({"role": "HUMAN", "content": (image, )})
         history.append(((image,), None))
 
     # Process video input
     if video:
-        # history.append({"role": "HUMAN", "content": (video, )})
         history.append(((video,), None))
 
     # Process audio input
     if audio:
-        # history.append({"role": "HUMAN", "content": (audio, )})
         history.append(((audio,), None))
 
     # Process text input
     if text:
-        # history.append({"role": "HUMAN", "content": text})
         history.append((text, None))
 
     print(f"history: {history}")
 
     messages = format_history(history)
 
-    yield None, None, None, None, history, gr.update(visible=False), gr.update(visible=True)
+    # Convert to gradio format for display
+    gradio_history = convert_history_to_gradio_format(history)
+    yield None, None, None, None, gradio_history, gr.update(visible=False), gr.update(visible=True)
 
     print(messages)
     text, audio_path, image_path = generate(model, processor, messages, state, use_audio_response=use_audio_response)
@@ -308,9 +391,15 @@ def chat_predict(text, audio, image, video, history, use_audio_response, state):
         history.append((None, (audio_path,)))
 
     if image_path:
+        # Add image to history in a format gradio can display
         history.append((None, (image_path,)))
+        # Also add text notification
+        if not text:
+            history.append((None, f"图片已生成"))
 
-    yield gr.skip(), gr.skip(), gr.skip(), gr.skip(), history, gr.update(visible=True), gr.update(visible=False)
+    # Convert to gradio format for final display
+    gradio_history = convert_history_to_gradio_format(history)
+    yield gr.skip(), gr.skip(), gr.skip(), gr.skip(), gradio_history, gr.update(visible=True), gr.update(visible=False)
 
 
 def fill_in_text_qa_example(text):
@@ -350,7 +439,7 @@ with gr.Blocks() as demo:
 
     check_box = gr.Checkbox(label="Use audio response")
 
-    chatbot = gr.Chatbot(type="tuples", height=650)
+    chatbot = gr.Chatbot(height=650)
 
     # Media upload section in one row
     with gr.Row(equal_height=True):
@@ -578,7 +667,7 @@ with gr.Blocks() as demo:
         outputs=[text_input, audio_input, image_input, video_input, chatbot]
     )
 
-demo.queue(max_size=100).launch(debug=True)
+demo.queue(max_size=100).launch(server_name="0.0.0.0", server_port=10026, debug=True)
 
 # from aistudio_notebook.ui import gradio
 # gradio.launch(demo.queue(max_size=100), root_path="/proxy/libroApp_54990481:8080/proxy/app/7860", debug=True)

@@ -7,9 +7,10 @@ os.environ["CUDA_VISIBLE_DEVICES"] = "0,1"
 
 # load model
 model = BailingMMNativeForConditionalGeneration.from_pretrained(
-    "/workspace/models",
+    '/mnt2/data3/nlp/ws/model/Ming-Lite-Omni-1.5/',
+    # "/workspace/models",
     torch_dtype=torch.bfloat16,  # Use bfloat16 for memory efficiency
-    # attn_implementation="eager",  # Force eager attention to avoid flash_attn
+    attn_implementation="flash_attention_2",  # Use flash attention with Ubuntu 22.04
     load_image_gen=True,
     # low_cpu_mem_usage=True       # Minimize CPU memory during loading
 ).to("cuda")
